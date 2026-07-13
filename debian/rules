@@ -6,8 +6,10 @@ export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 %:
 	dh $@
 
+# Enable unstable-apis for vaapi
 configure-opts = \
 	-Ddrm-renderers=amdgpu-experimental \
+    -Dunstable-apis=true \
 	-Dtests=true \
 	-Dtracing=sysprof \
 	-Dvenus=true \
