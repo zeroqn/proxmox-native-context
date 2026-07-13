@@ -2,7 +2,8 @@ Source: virglrenderer
 Section: libs
 Priority: optional
 Maintainer: GitHub Actions <actions@github.com>
-Build-Depends: debhelper-compat (= 13),
+Build-Depends: check,
+               debhelper-compat (= 13),
                dh-exec,
                libdrm-dev,
                libegl1-mesa-dev,
