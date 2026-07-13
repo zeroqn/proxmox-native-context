@@ -1,0 +1,287 @@
+name: build
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build.yml'
+      - 'ci/**'
+      - 'debian/**'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      virgl_ver: ${{ steps.q.outputs.virgl_ver }}
+      qemu_ver: ${{ steps.q.outputs.qemu_ver }}
+      tag: ${{ steps.q.outputs.tag }}
+      should_build: ${{ steps.q.outputs.should_build }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: q
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VIRGL_VER=$(curl -fsSL "https://gitlab.freedesktop.org/api/v4/projects/virgl%2Fvirglrenderer/repository/tags?per_page=50" \
+            | jq -r '.[].name' \
+            | sed -nE 's/^(virglrenderer-)?([0-9]+\.[0-9]+\.[0-9]+)$/\2/p' \
+            | head -1)
+          QEMU_CHANGELOG=$(curl -fsSL "https://git.proxmox.com/?p=pve-qemu.git;a=blob_plain;f=debian/changelog;hb=HEAD")
+          QEMU_VER=$(printf '%s\n' "$QEMU_CHANGELOG" \
+            | sed -nE 's/^pve-qemu-kvm \(([^)]+)\).*/\1/p' \
+            | head -1)
+          TAG="virglrenderer-${VIRGL_VER}_pve-qemu-kvm-${QEMU_VER}"
+
+          should_build=true
+          if [[ "${GITHUB_EVENT_NAME}" == "schedule" ]]; then
+            code=$(curl -sL -o /tmp/release.json -w '%{http_code}' \
+              -H "Authorization: token ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}")
+            if [[ "$code" == "200" ]]; then
+              should_build=false
+            elif [[ "$code" != "404" ]]; then
+              echo "Unexpected HTTP $code from release lookup:" >&2
+              cat /tmp/release.json >&2
+              exit 1
+            fi
+          fi
+
+          {
+            echo "virgl_ver=${VIRGL_VER}"
+            echo "qemu_ver=${QEMU_VER}"
+            echo "tag=${TAG}"
+            echo "should_build=${should_build}"
+          } >>"$GITHUB_OUTPUT"
+
+          echo "virglrenderer: ${VIRGL_VER}"
+          echo "pve-qemu-kvm: ${QEMU_VER}"
+          echo "tag: ${TAG}"
+          echo "should_build: ${should_build}"
+
+  build-virgl:
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    env:
+      VIRGL_VER: ${{ needs.check.outputs.virgl_ver }}
+    steps:
+      - name: Install build tooling
+        run: |
+          set -euo pipefail
+          cat >/etc/apt/sources.list <<'EOF'
+          deb http://deb.debian.org/debian trixie main contrib non-free non-free-firmware
+          deb-src http://deb.debian.org/debian trixie main contrib non-free non-free-firmware
+          deb http://deb.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+          deb-src http://deb.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+          deb http://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
+          deb-src http://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
+          EOF
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential \
+            ca-certificates \
+            curl \
+            devscripts \
+            dpkg-dev \
+            equivs \
+            fakeroot \
+            git \
+            jq \
+            quilt \
+            wget
+
+      - uses: actions/checkout@v4
+
+      - name: Stage upstream tarball and debian packaging
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/src
+          cd /tmp/src
+          curl -fsSL "https://gitlab.freedesktop.org/virgl/virglrenderer/-/archive/virglrenderer-${VIRGL_VER}/virglrenderer-virglrenderer-${VIRGL_VER}.tar.bz2" \
+            -o tmp.tar.bz2
+          tar xjf tmp.tar.bz2
+          mv "virglrenderer-virglrenderer-${VIRGL_VER}" "virglrenderer-${VIRGL_VER}"
+          cp -a "${GITHUB_WORKSPACE}/debian" "virglrenderer-${VIRGL_VER}/"
+          cd "virglrenderer-${VIRGL_VER}"
+          DATE=$(date -R)
+          cat >debian/changelog <<EOF
+          virglrenderer (1:${VIRGL_VER}-0+amd1) trixie; urgency=medium
+
+            * Build upstream virglrenderer ${VIRGL_VER} with AMD/amdgpu native-context support.
+            * Enable venus, video, and sysprof tracing.
+
+           -- GitHub Actions <actions@github.com>  ${DATE}
+          EOF
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          cd "/tmp/src/virglrenderer-${VIRGL_VER}"
+          mk-build-deps -i -t 'apt-get -y --no-install-recommends' debian/control
+
+      - name: Build debs
+        run: |
+          set -euo pipefail
+          cd "/tmp/src/virglrenderer-${VIRGL_VER}"
+          dpkg-buildpackage -b -us -uc
+
+      - name: List artifacts
+        run: ls -la /tmp/src/*.deb
+
+      - name: Upload virglrenderer debs
+        uses: actions/upload-artifact@v4
+        with:
+          name: debs-virgl
+          path: /tmp/src/*.deb
+          retention-days: 2
+          if-no-files-found: error
+
+  build-qemu:
+    needs: [check, build-virgl]
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    env:
+      VIRGL_VER: ${{ needs.check.outputs.virgl_ver }}
+      QEMU_VER: ${{ needs.check.outputs.qemu_ver }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache /usr/local/share/boost /usr/lib/jvm || true
+          sudo docker image prune --all --force || true
+          df -h /
+
+      - name: Download virglrenderer debs
+        uses: actions/download-artifact@v4
+        with:
+          name: debs-virgl
+          path: virgl
+
+      - name: Build pve-qemu-kvm against rebuilt virglrenderer
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -e VIRGL_VER="${VIRGL_VER}" \
+            -e QEMU_VER="${QEMU_VER}" \
+            -v "$PWD:/host" \
+            -w /host \
+            debian:trixie \
+            bash /host/ci/build-qemu.sh
+
+      - name: List artifacts
+        run: ls -la out/*.deb
+
+      - name: Upload pve-qemu debs
+        uses: actions/upload-artifact@v4
+        with:
+          name: debs-qemu
+          path: out/*.deb
+          retention-days: 2
+          if-no-files-found: error
+
+  release:
+    needs: [check, build-virgl, build-qemu]
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    env:
+      VIRGL_VER: ${{ needs.check.outputs.virgl_ver }}
+      QEMU_VER: ${{ needs.check.outputs.qemu_ver }}
+      TAG: ${{ needs.check.outputs.tag }}
+    steps:
+      - name: Download all debs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: debs-*
+          path: debs
+          merge-multiple: true
+
+      - name: List artifacts
+        run: ls -la debs/*.deb
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd debs
+
+          api="https://api.github.com/repos/${GITHUB_REPOSITORY}/releases"
+          uploads="https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases"
+
+          tmpf=$(mktemp)
+          code=$(curl -sL -o "$tmpf" -w '%{http_code}' \
+            -H "Authorization: token ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "${api}/tags/${TAG}")
+          if [[ "$code" == "200" ]]; then
+            old_id=$(jq -r .id "$tmpf")
+            echo "Deleting existing release ${old_id}"
+            curl -sf -X DELETE \
+              -H "Authorization: token ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "${api}/${old_id}"
+          elif [[ "$code" != "404" ]]; then
+            echo "Unexpected HTTP $code from release lookup:" >&2
+            cat "$tmpf" >&2
+            exit 1
+          fi
+          rm -f "$tmpf"
+
+          body=$(cat <<EOB
+          Proxmox VE 9 (trixie) AMD/amdgpu native-context enablement.
+
+          - virglrenderer ${VIRGL_VER} built with amdgpu-experimental native-context support.
+          - pve-qemu-kvm ${QEMU_VER} rebuilt against the matching libvirglrenderer headers and library.
+          - No xe patch is applied.
+          - Packages include libvirglrenderer1, libvirglrenderer-dev, virgl-server, and pve-qemu-kvm.
+
+          Upstream:
+          - https://gitlab.freedesktop.org/virgl/virglrenderer/-/tags/${VIRGL_VER}
+          - https://git.proxmox.com/git/pve-qemu.git
+          EOB
+          )
+
+          payload=$(jq -nc \
+            --arg tag "$TAG" \
+            --arg name "$TAG" \
+            --arg body "$body" \
+            '{tag_name:$tag,name:$name,body:$body,draft:false,prerelease:false}')
+
+          release_json=$(curl -fsSL -X POST \
+            -H "Authorization: token ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -d "$payload" \
+            "$api")
+          release_id=$(jq -r .id <<<"$release_json")
+
+          for deb in *.deb; do
+            name=$(basename "$deb")
+            encoded_name=$(jq -rn --arg v "$name" '$v|@uri')
+            curl -fsSL -X POST \
+              -H "Authorization: token ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/x-debian-package" \
+              --data-binary "@$deb" \
+              "${uploads}/${release_id}/assets?name=${encoded_name}"
+          done

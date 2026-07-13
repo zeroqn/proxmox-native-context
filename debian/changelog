@@ -1,0 +1,6 @@
+virglrenderer (1:0.0.0-0+amd.stub) trixie; urgency=medium
+
+  * Stub entry for local builds; CI overwrites this with the real version.
+  * Package virglrenderer with AMD/amdgpu native-context support.
+
+ -- GitHub Actions <actions@github.com>  Sun, 10 May 2026 00:00:00 +0000
