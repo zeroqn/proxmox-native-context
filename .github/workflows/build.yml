@@ -134,8 +134,8 @@ jobs:
             fi
             sleep $((attempt * 5))
           done
-          tar xjf tmp.tar.bz2
-          mv "virglrenderer-virglrenderer-${VIRGL_VER}" "virglrenderer-${VIRGL_VER}"
+          mkdir -p "virglrenderer-${VIRGL_VER}"
+          tar xjf tmp.tar.bz2 --strip-components=1 -C "virglrenderer-${VIRGL_VER}"
           cp -a "${GITHUB_WORKSPACE}/debian" "virglrenderer-${VIRGL_VER}/"
           cd "virglrenderer-${VIRGL_VER}"
           DATE=$(date -R)
