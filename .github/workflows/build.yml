@@ -31,7 +31,7 @@ jobs:
       tag: ${{ steps.q.outputs.tag }}
       should_build: ${{ steps.q.outputs.should_build }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - id: q
         env:
@@ -108,7 +108,7 @@ jobs:
             quilt \
             wget
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Stage upstream tarball and debian packaging
         run: |
@@ -161,7 +161,7 @@ jobs:
         run: ls -la /tmp/src/*.deb
 
       - name: Upload virglrenderer debs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: debs-virgl
           path: /tmp/src/*.deb
@@ -176,7 +176,7 @@ jobs:
       VIRGL_VER: ${{ needs.check.outputs.virgl_ver }}
       QEMU_VER: ${{ needs.check.outputs.qemu_ver }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Free disk space
         run: |
@@ -187,7 +187,7 @@ jobs:
           df -h /
 
       - name: Download virglrenderer debs
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: debs-virgl
           path: virgl
@@ -207,7 +207,7 @@ jobs:
         run: ls -la out/*.deb
 
       - name: Upload pve-qemu debs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: debs-qemu
           path: out/*.deb
@@ -224,7 +224,7 @@ jobs:
       TAG: ${{ needs.check.outputs.tag }}
     steps:
       - name: Download all debs
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           pattern: debs-*
           path: debs
