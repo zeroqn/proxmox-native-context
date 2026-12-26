@@ -13,6 +13,9 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
+  artifact-metadata: write
 
 concurrency:
   group: build
@@ -160,6 +163,11 @@ jobs:
       - name: List artifacts
         run: ls -la /tmp/src/*.deb
 
+      - name: Attest virglrenderer debs
+        uses: actions/attest@v4
+        with:
+          subject-path: /tmp/src/*.deb
+
       - name: Upload virglrenderer debs
         uses: actions/upload-artifact@v6
         with:
@@ -205,6 +213,11 @@ jobs:
 
       - name: List artifacts
         run: ls -la out/*.deb
+
+      - name: Attest pve-qemu debs
+        uses: actions/attest@v4
+        with:
+          subject-path: out/*.deb
 
       - name: Upload pve-qemu debs
         uses: actions/upload-artifact@v6
