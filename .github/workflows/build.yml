@@ -115,8 +115,22 @@ jobs:
           set -euo pipefail
           mkdir -p /tmp/src
           cd /tmp/src
-          curl -fsSL "https://gitlab.freedesktop.org/virgl/virglrenderer/-/archive/virglrenderer-${VIRGL_VER}/virglrenderer-virglrenderer-${VIRGL_VER}.tar.bz2" \
-            -o tmp.tar.bz2
+          url="https://gitlab.freedesktop.org/virgl/virglrenderer/-/archive/virglrenderer-${VIRGL_VER}/virglrenderer-virglrenderer-${VIRGL_VER}.tar.bz2"
+          for attempt in 1 2 3 4 5; do
+            rm -f tmp.tar.bz2
+            if curl -fsSL --connect-timeout 20 --max-time 300 "$url" -o tmp.tar.bz2 \
+              && [ "$(head -c 3 tmp.tar.bz2)" = "BZh" ] \
+              && bzip2 -t tmp.tar.bz2; then
+              break
+            fi
+            echo "Download attempt ${attempt} failed; response head:" >&2
+            head -c 200 tmp.tar.bz2 >&2 2>/dev/null || true
+            echo >&2
+            if [ "${attempt}" -eq 5 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
           tar xjf tmp.tar.bz2
           mv "virglrenderer-virglrenderer-${VIRGL_VER}" "virglrenderer-${VIRGL_VER}"
           cp -a "${GITHUB_WORKSPACE}/debian" "virglrenderer-${VIRGL_VER}/"
